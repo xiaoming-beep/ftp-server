@@ -1,0 +1,7 @@
+ftps-server.exe
+*.test
+dist/
+
+# 登录失败审计日志含密码原文，严禁入库
+auth-failures.log
+*.authlog
