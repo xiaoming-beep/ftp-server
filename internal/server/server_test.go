@@ -3,6 +3,7 @@ package server_test
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -231,40 +232,34 @@ func TestAnonymousReadWrite(t *testing.T) {
 	}
 }
 
-// TestHTTPBrowserAccessOnSharedPort 浏览器 HTTP 只读访问与 FTP 共存于同一端口。
-func TestHTTPBrowserAccessOnSharedPort(t *testing.T) {
+// TestAccountModeHTTPDisabled 账号模式关闭 HTTP，即使带正确 Basic 凭据也拿不到 HTTP 响应。
+func TestAccountModeHTTPDisabled(t *testing.T) {
 	ins := startServer(t, nil)
 	addr := ins.Addr()
 
-	// 未认证 → 401。
-	resp, err := http.Get("http://" + addr + "/")
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
-		t.Fatalf("HTTP Get = %v", err)
+		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("HTTP 未认证状态码 = %d，期望 401", resp.StatusCode)
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	cred := base64.StdEncoding.EncodeToString([]byte(testUser + ":" + testPass))
+	req := "GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Basic " + cred + "\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(conn, req); err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(conn)
+	if len(body) != 0 {
+		t.Fatalf("账号模式不应返回 HTTP 响应，收到 %q", body)
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatalf("账号模式收到 HTTP 请求后应关闭连接: %v", err)
 	}
 
-	// Basic 认证 → 200 目录列表。
-	req, _ := http.NewRequest("GET", "http://"+addr+"/", nil)
-	req.SetBasicAuth(testUser, testPass)
-	resp2, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("HTTP 认证请求 = %v", err)
-	}
-	defer resp2.Body.Close()
-	if resp2.StatusCode != 200 {
-		t.Fatalf("HTTP 认证后状态码 = %d", resp2.StatusCode)
-	}
-	body, _ := io.ReadAll(resp2.Body)
-	if !strings.Contains(string(body), "ftps-server") {
-		t.Fatalf("目录列表页面异常:\n%s", body)
-	}
-
-	// FTP 仍在同一端口正常工作。
+	// 关闭 HTTP 不影响同一端口的 FTP。
 	c := ftpLogin(t, addr, testUser, testPass)
-	if err := c.Stor("共存.txt", strings.NewReader("x")); err != nil {
+	if err := c.Stor("仅FTP.txt", strings.NewReader("x")); err != nil {
 		t.Fatalf("FTP Stor() = %v", err)
 	}
 }
@@ -298,7 +293,7 @@ func TestNoCredentialsAutoAnonymous(t *testing.T) {
 	}
 }
 
-// TestBruteForceBan 连续 5 次认证失败后：三协议认证全拒，封禁期内正确凭据也被拒。
+// TestBruteForceBan 连续 5 次认证失败后：FTP/SFTP 认证全拒，封禁期内正确凭据也被拒。
 func TestBruteForceBan(t *testing.T) {
 	ins := startServer(t, nil)
 	addr := ins.Addr()
@@ -344,18 +339,6 @@ func TestBruteForceBan(t *testing.T) {
 	}
 	if _, err := ssh.Dial("tcp", addr, sftpCfg); err == nil {
 		t.Fatal("封禁期内 SFTP 正确密码应被拒")
-	}
-
-	// HTTP：正确 Basic 认证也返回 401。
-	req, _ := http.NewRequest("GET", "http://"+addr+"/", nil)
-	req.SetBasicAuth(testUser, testPass)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("封禁期内 HTTP 正确保存凭据状态码 = %d，期望 401", resp.StatusCode)
 	}
 }
 

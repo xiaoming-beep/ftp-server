@@ -167,6 +167,45 @@ func TestHTTPMethodRoutesToHTTPQueue(t *testing.T) {
 	}
 }
 
+// TestHTTPDisabledClosesConnectionAndDoesNotQueue 关闭 HTTP 后不能把请求交给无人处理的队列。
+func TestHTTPDisabledClosesConnectionAndDoesNotQueue(t *testing.T) {
+	m, addr := newMux(t)
+	m.DisableHTTP()
+	go m.Serve()
+
+	accepted := make(chan error, 1)
+	go func() {
+		c, err := m.HTTPLn().Accept()
+		if err == nil {
+			c.Close()
+			accepted <- io.ErrUnexpectedEOF
+			return
+		}
+		accepted <- err
+	}()
+
+	client, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	client.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+	body, readErr := io.ReadAll(client)
+	if len(body) != 0 {
+		t.Fatalf("HTTP 关闭后不应返回响应，收到 %q", body)
+	}
+	if ne, ok := readErr.(net.Error); ok && ne.Timeout() {
+		t.Fatalf("HTTP 关闭后连接未被断开: %v", readErr)
+	}
+
+	select {
+	case err := <-accepted:
+		t.Fatalf("HTTP 关闭后仍有连接进入 HTTP 队列: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // TestSSHRoutedToFTPWhenSFTPDisabled 匿名模式：SFTP 关闭时 SSH 连接按 FTP 处理并回灌完整横幅。
 func TestSSHRoutedToFTPWhenSFTPDisabled(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

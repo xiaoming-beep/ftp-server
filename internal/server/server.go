@@ -101,14 +101,15 @@ func startAnonymous(cfg config.Config, store *vfs.FS, auth ftp.Auth, tlsCfg *tls
 	return &Instance{ln: ln, mux: m, ftp: ftpSrv, http: httpSrv, store: store}, nil
 }
 
-// startAccount 装配账号模式：单端口嗅探分发 FTP(FTPS)/SFTP/HTTP + 可选独立 SFTP 端口。
+// startAccount 装配账号模式：单端口嗅探分发 FTP(FTPS)/SFTP + 可选独立 SFTP 端口。
+// 账号模式不启用 HTTP，避免把密码通过明文 Basic 认证暴露出去。
 func startAccount(cfg config.Config, store *vfs.FS, auth ftp.Auth, tlsCfg *tls.Config) (*Instance, error) {
 	signer, err := tlsconf.LoadHostKey(cfg.HostKeyFile)
 	if err != nil {
 		store.Close()
 		return nil, err
 	}
-	fmt.Printf("ftps-server: 根目录 %s | 端口 %d | 模式 %s | FTPS 证书 %s\n",
+	fmt.Printf("ftps-server: 根目录 %s | 端口 %d | 模式 %s | FTPS 证书 %s（HTTP 已禁用）\n",
 		store.Root(), cfg.Port, modeText(cfg), certSource(cfg))
 	fmt.Printf("ftps-server: SFTP 主机密钥指纹 %s\n", tlsconf.Fingerprint(signer))
 
@@ -127,6 +128,7 @@ func startAccount(cfg config.Config, store *vfs.FS, auth ftp.Auth, tlsCfg *tls.C
 	}
 
 	m := mux.New(ln)
+	m.DisableHTTP()
 	ftpSrv, err := ftp.Start(m.FTPLn(), store, auth, tlsCfg)
 	if err != nil {
 		ln.Close()
@@ -145,15 +147,7 @@ func startAccount(cfg config.Config, store *vfs.FS, auth ftp.Auth, tlsCfg *tls.C
 		store.Close()
 		return nil, err
 	}
-	httpSrv, err := httpfs.Start(m.HTTPLn(), store, httpfs.Options{User: cfg.User, Pass: cfg.Passwd, Guard: guard, AuthLog: audit})
-	if err != nil {
-		m.Close()
-		audit.Close()
-		store.Close()
-		return nil, err
-	}
-
-	ins := &Instance{ln: ln, mux: m, ftp: ftpSrv, sftpShared: sftpShared, http: httpSrv, store: store, audit: audit}
+	ins := &Instance{ln: ln, mux: m, ftp: ftpSrv, sftpShared: sftpShared, store: store, audit: audit}
 
 	// 可选：独立 SFTP 端口（给不配合首包嗅探的 SSH 客户端留退路）。
 	if cfg.SFTPPort != 0 {

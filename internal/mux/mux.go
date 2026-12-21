@@ -30,6 +30,7 @@ type Mux struct {
 	httpLn       *queuedListener
 	sniffTimeout time.Duration
 	sftpEnabled  bool // false 时 SSH 连接按 FTP 处理（匿名模式）
+	httpEnabled  bool // false 时识别为 HTTP 的连接直接关闭（账号模式）
 }
 
 // New 在给定监听器上建立分发器，使用默认嗅探窗口。
@@ -46,6 +47,7 @@ func NewWithTimeout(ln net.Listener, timeout time.Duration) *Mux {
 		httpLn:       newQueuedListener(ln.Addr()),
 		sniffTimeout: timeout,
 		sftpEnabled:  true,
+		httpEnabled:  true,
 	}
 }
 
@@ -53,6 +55,12 @@ func NewWithTimeout(ln net.Listener, timeout time.Duration) *Mux {
 // 必须在 Serve 之前调用。
 func (m *Mux) DisableSFTP() {
 	m.sftpEnabled = false
+}
+
+// DisableHTTP 关闭 HTTP 侧：识别为 HTTP 的连接直接关闭，不再进入 HTTP 队列。
+// 必须在 Serve 之前调用。
+func (m *Mux) DisableHTTP() {
+	m.httpEnabled = false
 }
 
 // FTPLn 返回 FTP(FTPS) 侧的监听器，交给 ftp.Start 装配。
@@ -120,7 +128,11 @@ func (m *Mux) dispatch(conn net.Conn) {
 		return
 	}
 	if err == nil && isHTTPMethod(head) {
-		m.httpLn.push(&prefixConn{Conn: conn, prefix: head[:n]})
+		if m.httpEnabled {
+			m.httpLn.push(&prefixConn{Conn: conn, prefix: head[:n]})
+		} else {
+			conn.Close()
+		}
 		return
 	}
 	// 其余一切情况——零字节超时（FTP 等横幅）、提前断开、未知前缀——
